@@ -209,13 +209,15 @@ public final class PotionRecipeGenerator {
                     research = harmful ? "harmful_potions" : "advanced_potions";
                 }
                 List<String> unique = unique(catalyst, aspects, taken);
-                out.put(id(rid, ""), recipe(catalyst, unique, aspects.size(), research, POTION, rid, ingredientTypeKey));
-                made.add(POTION + "|" + rid);
-                base++;
-                if (isModded) moddedPotions.add(rid);
+                if (!unique.isEmpty()) {
+                    out.put(id(rid, "drink"), recipe(catalyst, unique, aspects.size(), research, POTION, rid, ingredientTypeKey));
+                    made.add(POTION + "|" + rid);
+                    base++;
+                    if (isModded) moddedPotions.add(rid);
+                }
             }
-            forms += form(out, made, taken, rid, SPLASH, "aqua", "splash_potions", "_splash", ingredientTypeKey);
-            forms += form(out, made, taken, rid, LINGERING, "spiritus", "lingering_potions", "_lingering", ingredientTypeKey);
+            forms += form(out, made, taken, rid, SPLASH, "aqua", "splash_potions", "splash", ingredientTypeKey);
+            forms += form(out, made, taken, rid, LINGERING, "spiritus", "lingering_potions", "lingering", ingredientTypeKey);
             if (isModded) modded++;
         }
         LOG.info("Thaumaturgic Brewing: generated {} crucible recipes from brewing ({} potions, {} splash/lingering; {} modded potions{})",
@@ -224,10 +226,11 @@ public final class PotionRecipeGenerator {
     }
 
     private static int form(Map<String, JsonObject> out, Set<String> made, Set<String> taken, String rid, String item,
-                            String aspect, String research, String suffix, String key) {
+                            String aspect, String research, String form, String key) {
         if (made.contains(item + "|" + rid)) return 0;
         List<String> unique = unique(rid, List.of(aspect), taken);
-        out.put(id(rid, suffix), recipe(rid, unique, 1, research, item, rid, key));
+        if (unique.isEmpty()) return 0;
+        out.put(id(rid, form), recipe(rid, unique, 1, research, item, rid, key));
         made.add(item + "|" + rid);
         return 1;
     }
@@ -281,7 +284,19 @@ public final class PotionRecipeGenerator {
             l.add(extra);
             if (taken.add(catalyst + "|" + keySet(l))) return l;
         }
-        return aspects;
+        for (int i = 0; i < TIEBREAK.size(); i++) {
+            String first = TIEBREAK.get(i);
+            if (aspects.contains(first)) continue;
+            for (String second : TIEBREAK.subList(i + 1, TIEBREAK.size())) {
+                if (aspects.contains(second)) continue;
+                List<String> candidate = new ArrayList<>(aspects);
+                candidate.add(first);
+                candidate.add(second);
+                if (taken.add(catalyst + "|" + keySet(candidate))) return candidate;
+            }
+        }
+        LOG.warn("No distinct crucible combination remains for catalyst {} and aspects {}", catalyst, aspects);
+        return List.of();
     }
 
     private static Set<String> keySet(List<String> aspects) {
@@ -331,9 +346,9 @@ public final class PotionRecipeGenerator {
         return c;
     }
 
-    private static String id(String potionId, String suffix) {
+    private static String id(String potionId, String form) {
         String[] p = potionId.split(":", 2);
-        return NS + ":generated/" + p[0] + "/" + p[1] + suffix;
+        return NS + ":generated/" + form + "/" + p[0] + "/" + p[1];
     }
 
     private static boolean blocked(String potionId, Set<String> blacklist) {
