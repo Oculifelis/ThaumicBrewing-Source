@@ -1,9 +1,10 @@
 package com.thaumaturgicbrewing;
 
+import com.mojang.serialization.Codec;
+import net.minecraft.resources.Identifier;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * Thaumaturgic Brewing: Thaumic Brewing (Michael Bunting, Thaumcraft 6), rebuilt on Thaumaturge: potions brewed in the crucible from essentia.
@@ -14,8 +15,10 @@ import net.neoforged.neoforge.common.NeoForge;
 public final class ThaumaturgicBrewing {
     public static final String MODID = "thaumaturgicbrewing";
 
+    static final Identifier RULES_FILE = Identifier.fromNamespaceAndPath(MODID, "brewing/rules.json");
+    static final Codec<String> ASPECT_ID = Identifier.CODEC.xmap(Identifier::toString, Identifier::parse);
+
     public ThaumaturgicBrewing(ModContainer container) {
         container.registerConfig(ModConfig.Type.COMMON, BrewingConfig.SPEC);
-        NeoForge.EVENT_BUS.addListener(BrewingRecipeHook::onModifyRecipeJsons);
     }
 }

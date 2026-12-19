@@ -3,12 +3,14 @@ package com.thaumaturgicbrewing;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.mojang.serialization.JsonOps;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -16,6 +18,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.Potion;
 import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.item.alchemy.PotionContents;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.brewing.RegisterBrewingRecipesEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +38,9 @@ import java.util.TreeSet;
  * Builds crucible recipes for every potion the brewing stand can make, vanilla or modded. It reads the game's own
  * brewing registry (vanilla mixes plus everything mods add in RegisterBrewingRecipesEvent) and writes recipe JSON,
  * so the recipes go through the normal loader. It runs only while recipes load (world load and /reload).
- * Potions that already have a crucible recipe (ours or a datapack's) are left alone.
+ * Potions that already have a crucible recipe (ours or a datapack's) are left alone. Mixes that take a filled bottle as
+ * their ingredient, start from a splash or lingering bottle, or give a bottle with extra effects get a recipe of their own
+ * that makes exactly that bottle. Base brews without effects (awkward, mundane, thick) are left out.
  */
 public final class PotionRecipeGenerator {
     private static final Logger LOG = LoggerFactory.getLogger("Thaumaturgic Brewing");
@@ -45,68 +51,32 @@ public final class PotionRecipeGenerator {
     private static final String SPLASH = "minecraft:splash_potion";
     private static final String LINGERING = "minecraft:lingering_potion";
     private static final String WATER = "minecraft:water";
-    private static final int MAIN = 5;
+    private static final List<Item> BOTTLES = List.of(Items.POTION, Items.SPLASH_POTION, Items.LINGERING_POTION);
 
-    /** Aspects for effects we know; anything else falls back on its effect category. */
-    private static final Map<String, List<String>> EFFECT_ASPECTS = new HashMap<>();
-    /** Added (amount 2) when two recipes would otherwise need the same catalyst and aspects. */
-    private static final List<String> TIEBREAK = List.of("praecantatio", "cognitio", "permutatio", "auram", "vitreus",
-            "herba", "terra", "ignis", "spiritus", "desiderium", "sensus", "bestia", "metallum", "fabrico");
+    /** A mix outside the plain drinkable-to-drinkable route: its source bottle and the exact bottle it gives. */
+    private record Special(String sourceItem, Holder<Potion> source, String item, PotionContents result, String key) {}
+    /** Stands for a catalyst that takes every drinkable potion. */
+    private static final String ANY_POTION = "*";
+    private final BrewingRules rules;
 
-    static {
-        e("night_vision", "sensus");
-        e("invisibility", "vacuos");
-        e("fire_resistance", "gelum");
-        e("speed", "motus");
-        e("water_breathing", "aer");
-        e("instant_health", "victus");
-        e("regeneration", "ordo");
-        e("strength", "aversio");
-        e("jump_boost", "volatus");
-        e("poison", "perditio");
-        e("weakness", "perditio");
-        e("slowness", "perditio");
-        e("instant_damage", "perditio");
-        e("slow_falling", "volatus", "aer");
-        e("resistance", "praemunio");
-        e("luck", "desiderium");
-        e("unluck", "perditio", "desiderium");
-        e("wind_charged", "aer", "motus");
-        e("weaving", "fabrico");
-        e("oozing", "bestia", "aqua");
-        e("infested", "bestia", "terra");
-        e("haste", "instrumentum", "motus");
-        e("mining_fatigue", "perditio", "instrumentum");
-        e("nausea", "perditio", "sensus");
-        e("blindness", "tenebrae");
-        e("darkness", "tenebrae", "sensus");
-        e("hunger", "perditio", "desiderium");
-        e("wither", "mortuus", "perditio");
-        e("health_boost", "victus", "potentia");
-        e("absorption", "victus", "praemunio");
-        e("saturation", "victus", "desiderium");
-        e("glowing", "lux", "sensus");
-        e("levitation", "volatus", "motus");
-        e("conduit_power", "aqua", "potentia");
-        e("dolphins_grace", "aqua", "motus");
-        e("bad_omen", "vitium");
-        e("trial_omen", "vitium", "ordo");
-        e("raid_omen", "vitium", "humanus");
-        e("hero_of_the_village", "humanus", "desiderium");
+    private PotionRecipeGenerator(BrewingRules rules) {
+        this.rules = rules;
     }
-
-    private static void e(String effect, String... aspects) {
-        EFFECT_ASPECTS.put("minecraft:" + effect, List.of(aspects));
-    }
-
-    private PotionRecipeGenerator() {}
 
     /**
-     * @param existing     every recipe JSON about to load
+     * @param existing     the crucible recipe JSON that loads
      * @param ingredientTypeKey the JSON key for a custom ingredient type ("type" on 1.21.1, "neoforge:ingredient_type" on 26.1)
+     * @param registries   the world's registries, or null when unknown
+     * @param features     the world's enabled features, or null when unknown
      * @return new recipe id ("ns:path") to JSON
      */
-    public static Map<String, JsonObject> generate(Iterable<JsonElement> existing, String ingredientTypeKey) {
+    public static Map<String, JsonObject> generate(Iterable<JsonElement> existing, String ingredientTypeKey,
+                                                   RegistryAccess registries, FeatureFlagSet features, BrewingRules rules) {
+        return new PotionRecipeGenerator(rules).collect(existing, ingredientTypeKey, registries, features);
+    }
+
+    private Map<String, JsonObject> collect(Iterable<JsonElement> existing, String ingredientTypeKey,
+                                            RegistryAccess registries, FeatureFlagSet features) {
         Map<String, JsonObject> out = new LinkedHashMap<>();
         if (!BrewingConfig.enabled()) {
             LOG.info("Thaumaturgic Brewing: recipe generation from brewing is off in the config");
@@ -114,13 +84,16 @@ public final class PotionRecipeGenerator {
         }
         Set<String> blacklist = BrewingConfig.blacklist();
 
-        PotionBrewing brewing;
+        if (registries == null) registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        PotionBrewing.Builder builder = new PotionBrewing.Builder(features == null ? FeatureFlags.DEFAULT_FLAGS : features);
+        PotionBrewing.addVanillaMixes(builder);
         try {
-            brewing = PotionBrewing.bootstrap(FeatureFlags.DEFAULT_FLAGS, RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY));
+            NeoForge.EVENT_BUS.post(new RegisterBrewingRecipesEvent(builder, registries));
         } catch (Throwable t) {
-            LOG.warn("Thaumaturgic Brewing: couldn't read the brewing registry, no potion recipes generated", t);
-            return out;
+            // Everything registered before the failure is still in the builder.
+            LOG.warn("Thaumaturgic Brewing: a mod failed to register its brewing recipes, some brews may be missing", t);
         }
+        PotionBrewing brewing = builder.build();
 
         // What crucible recipes already make, and which catalyst + aspect sets are taken.
         Set<String> made = new HashSet<>();
@@ -134,13 +107,14 @@ public final class PotionRecipeGenerator {
                 String p = potionOf(obj(result, "components"));
                 if (p != null) made.add(str(result, "id") + "|" + p);
             }
+            boolean anyPotion = takesAnyPotion(o.get("catalyst"));
             JsonObject cat = obj(o, "catalyst");
             String catPotion = cat == null ? null : potionOf(obj(cat, "components"));
             Set<String> asp = new TreeSet<>();
             if (o.get("aspects") instanceof JsonArray arr) {
                 for (JsonElement a : arr) if (a.isJsonObject()) asp.add(String.valueOf(str(a.getAsJsonObject(), "aspect")));
             }
-            taken.add(catPotion + "|" + asp);
+            taken.add((anyPotion ? ANY_POTION : catPotion) + "|" + asp);
         }
 
         // Every item the brewing stand takes as an ingredient, sorted by id so the result is stable.
@@ -160,28 +134,53 @@ public final class PotionRecipeGenerator {
         List<Holder.Reference<Potion>> sources = new ArrayList<>(potions);
         sources.sort(Comparator.comparing((Holder.Reference<Potion> h) -> !h.value().getEffects().isEmpty()));
 
+        // Filled bottles that some mixes take as their ingredient.
+        for (Holder.Reference<Potion> p : potions) {
+            for (Item bottle : BOTTLES) {
+                ItemStack s = PotionContents.createItemStack(bottle, p);
+                try {
+                    if (brewing.isIngredient(s)) ingredients.add(s);
+                } catch (Throwable ignored) {}
+            }
+        }
+
         // result potion -> the potion it is brewed from
         Map<String, Holder<Potion>> from = new LinkedHashMap<>();
         Map<String, Holder<Potion>> byId = new HashMap<>();
+        Map<String, Map<String, Holder<Potion>>> choices = new HashMap<>();
+        Map<String, Special> special = new LinkedHashMap<>();
         for (Holder.Reference<Potion> src : sources) {
-            ItemStack srcStack = PotionContents.createItemStack(Items.POTION, src);
-            for (ItemStack ing : ingredients) {
-                ItemStack res;
-                try {
-                    res = brewing.mix(ing, srcStack);
-                } catch (Throwable t) {
-                    continue;
+            for (Item bottle : BOTTLES) {
+                ItemStack srcStack = PotionContents.createItemStack(bottle, src);
+                PotionContents srcContents = srcStack.get(net.minecraft.core.component.DataComponents.POTION_CONTENTS);
+                for (ItemStack ing : ingredients) {
+                    ItemStack res;
+                    try {
+                        res = brewing.mix(ing, srcStack);
+                    } catch (Throwable t) {
+                        continue;
+                    }
+                    if (res == null || res.isEmpty() || res == srcStack || !BOTTLES.contains(res.getItem())) continue;
+                    PotionContents pc = res.get(net.minecraft.core.component.DataComponents.POTION_CONTENTS);
+                    // Base brews stay out; a mix that only changes the bottle is covered by the splash and lingering forms.
+                    if (pc == null || !pc.hasEffects() || pc.equals(srcContents)) continue;
+                    if (bottle == Items.POTION && res.is(Items.POTION) && plain(pc)) {
+                        Holder<Potion> r = pc.potion().get();
+                        String rid = r.getRegisteredName();
+                        if (rid.equals(src.getRegisteredName()) || r.value().getEffects().isEmpty()) continue;
+                        byId.put(rid, r);
+                        from.putIfAbsent(rid, src);
+                        choices.computeIfAbsent(rid, k -> new LinkedHashMap<>()).putIfAbsent(src.getRegisteredName(), src);
+                    } else {
+                        String item = String.valueOf(BuiltInRegistries.ITEM.getKey(res.getItem()));
+                        String key = contentsKey(pc);
+                        special.putIfAbsent(item + "|" + key,
+                                new Special(String.valueOf(BuiltInRegistries.ITEM.getKey(bottle)), src, item, pc, key));
+                    }
                 }
-                if (res == null || res.isEmpty() || res == srcStack || !res.is(Items.POTION)) continue;
-                PotionContents pc = res.get(net.minecraft.core.component.DataComponents.POTION_CONTENTS);
-                if (pc == null || pc.potion().isEmpty()) continue;
-                Holder<Potion> r = pc.potion().get();
-                String rid = r.getRegisteredName();
-                if (rid.equals(src.getRegisteredName()) || r.value().getEffects().isEmpty()) continue;
-                byId.put(rid, r);
-                from.putIfAbsent(rid, src);
             }
         }
+        breakLoops(from, choices);
 
         int base = 0, forms = 0, modded = 0;
         Set<String> moddedPotions = new TreeSet<>();
@@ -191,21 +190,21 @@ public final class PotionRecipeGenerator {
             Holder<Potion> r = byId.get(rid);
             Holder<Potion> f = en.getValue();
             boolean isModded = !rid.startsWith("minecraft:");
-            boolean harmful = harmful(r.value());
+            boolean harmful = harmful(r.value().getEffects());
 
             if (!made.contains(POTION + "|" + rid)) {
                 String catalyst = f.value().getEffects().isEmpty() ? WATER : f.getRegisteredName();
                 String research;
                 List<String> aspects;
-                Change change = change(f.value(), r.value());
+                Change change = change(f.value().getEffects(), r.value().getEffects());
                 if (change == Change.STRONGER) {
-                    aspects = List.of("potentia");
+                    aspects = List.of(rules.policy().variants().stronger());
                     research = harmful ? "strong_harmful_potions" : "strong_advanced_potions";
                 } else if (change == Change.LONGER) {
-                    aspects = List.of("lux");
+                    aspects = List.of(rules.policy().variants().longer());
                     research = harmful ? "long_harmful_potions" : "long_advanced_potions";
                 } else {
-                    aspects = aspectsFor(r.value());
+                    aspects = aspectsFor(r.value().getEffects());
                     research = harmful ? "harmful_potions" : "advanced_potions";
                 }
                 List<String> unique = unique(catalyst, aspects, taken);
@@ -216,16 +215,77 @@ public final class PotionRecipeGenerator {
                     if (isModded) moddedPotions.add(rid);
                 }
             }
-            forms += form(out, made, taken, rid, SPLASH, "aqua", "splash_potions", "splash", ingredientTypeKey);
-            forms += form(out, made, taken, rid, LINGERING, "spiritus", "lingering_potions", "lingering", ingredientTypeKey);
+            forms += form(out, made, taken, rid, SPLASH, rules.policy().variants().splash(), "splash_potions", "splash", ingredientTypeKey);
+            forms += form(out, made, taken, rid, LINGERING, rules.policy().variants().lingering(), "lingering_potions", "lingering", ingredientTypeKey);
             if (isModded) modded++;
         }
-        LOG.info("Thaumaturgic Brewing: generated {} crucible recipes from brewing ({} potions, {} splash/lingering; {} modded potions{})",
-                out.size(), base, forms, modded, moddedPotions.isEmpty() ? "" : ": " + String.join(", ", moddedPotions));
+
+        // Special bottles: filled-bottle ingredients, splash or lingering sources, extra effects.
+        int specials = 0;
+        for (Special sp : special.values()) {
+            String rid = sp.result().potion().map(Holder::getRegisteredName).orElse(null);
+            if (rid != null && blocked(rid, blacklist)) continue;
+            if (made.contains(sp.item() + "|" + sp.key())) continue;
+            List<MobEffectInstance> effects = new ArrayList<>();
+            sp.result().getAllEffects().forEach(effects::add);
+            boolean harmful = harmful(effects);
+            List<String> aspects;
+            String research;
+            Change change = change(sp.source().value().getEffects(), effects);
+            if (change == Change.STRONGER) {
+                aspects = List.of(rules.policy().variants().stronger());
+                research = harmful ? "strong_harmful_potions" : "strong_advanced_potions";
+            } else if (change == Change.LONGER) {
+                aspects = List.of(rules.policy().variants().longer());
+                research = harmful ? "long_harmful_potions" : "long_advanced_potions";
+            } else {
+                aspects = aspectsFor(effects);
+                research = harmful ? "harmful_potions" : "advanced_potions";
+            }
+            if (sp.item().equals(SPLASH)) research = "splash_potions";
+            else if (sp.item().equals(LINGERING)) research = "lingering_potions";
+            String catalyst = sp.source().value().getEffects().isEmpty() ? WATER : sp.source().getRegisteredName();
+            List<String> unique = unique(catalyst, aspects, taken);
+            if (unique.isEmpty()) continue;
+            JsonObject components = new JsonObject();
+            components.add(POTION_CONTENTS, PotionContents.CODEC.encodeStart(JsonOps.INSTANCE, sp.result()).getOrThrow());
+            out.put(NS + ":generated/" + formOf(sp.item()) + "/" + sp.key().replace(':', '/'),
+                    recipe(sp.sourceItem(), catalyst, unique, aspects.size(), research, sp.item(), components, ingredientTypeKey));
+            made.add(sp.item() + "|" + sp.key());
+            specials++;
+        }
+        LOG.info("Thaumaturgic Brewing: generated {} crucible recipes from brewing ({} potions, {} splash/lingering, {} special bottles; {} modded potions{})",
+                out.size(), base, forms, specials, modded, moddedPotions.isEmpty() ? "" : ": " + String.join(", ", moddedPotions));
         return out;
     }
 
-    private static int form(Map<String, JsonObject> out, Set<String> made, Set<String> taken, String rid, String item,
+    /** Gives potions that are only brewed from each other a source that can be reached from outside the loop. */
+    private static void breakLoops(Map<String, Holder<Potion>> from, Map<String, Map<String, Holder<Potion>>> choices) {
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (String potion : from.keySet()) {
+                if (!inLoop(from, potion)) continue;
+                for (Map.Entry<String, Holder<Potion>> choice : choices.get(potion).entrySet()) {
+                    if (inLoop(from, choice.getKey())) continue;
+                    from.put(potion, choice.getValue());
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    private static boolean inLoop(Map<String, Holder<Potion>> from, String potion) {
+        Set<String> seen = new HashSet<>();
+        while (from.containsKey(potion)) {
+            if (!seen.add(potion)) return true;
+            potion = from.get(potion).getRegisteredName();
+        }
+        return false;
+    }
+
+    private int form(Map<String, JsonObject> out, Set<String> made, Set<String> taken, String rid, String item,
                             String aspect, String research, String form, String key) {
         if (made.contains(item + "|" + rid)) return 0;
         List<String> unique = unique(rid, List.of(aspect), taken);
@@ -238,8 +298,7 @@ public final class PotionRecipeGenerator {
     private enum Change { STRONGER, LONGER, OTHER }
 
     /** Same effects with a higher level is a strengthening; same effects lasting longer is an extension. */
-    private static Change change(Potion from, Potion to) {
-        List<MobEffectInstance> a = from.getEffects(), b = to.getEffects();
+    private static Change change(List<MobEffectInstance> a, List<MobEffectInstance> b) {
         if (a.isEmpty() || a.size() != b.size()) return Change.OTHER;
         boolean stronger = false, longer = false;
         for (int i = 0; i < a.size(); i++) {
@@ -251,81 +310,86 @@ public final class PotionRecipeGenerator {
         return stronger ? Change.STRONGER : longer ? Change.LONGER : Change.OTHER;
     }
 
-    private static boolean harmful(Potion p) {
-        List<MobEffectInstance> fx = p.getEffects();
+    private static boolean harmful(List<MobEffectInstance> fx) {
         if (fx.isEmpty()) return false;
         long bad = fx.stream().filter(i -> i.getEffect().value().getCategory() == MobEffectCategory.HARMFUL).count();
         return bad * 2 > fx.size() || (bad > 0 && fx.size() == 1);
     }
 
     /** Up to two aspects from the potion's effects; unknown effects go by category. */
-    private static List<String> aspectsFor(Potion p) {
+    private List<String> aspectsFor(List<MobEffectInstance> effects) {
         Set<String> s = new LinkedHashSet<>();
-        for (MobEffectInstance i : p.getEffects()) {
+        for (MobEffectInstance i : effects) {
             Holder<MobEffect> eff = i.getEffect();
-            List<String> known = EFFECT_ASPECTS.get(eff.getRegisteredName());
+            List<String> known = rules.effects().get(eff.getRegisteredName());
             if (known != null) s.addAll(known);
-            else s.add(switch (eff.value().getCategory()) {
-                case HARMFUL -> "perditio";
-                case BENEFICIAL -> "victus";
-                default -> "ordo";
-            });
+            else s.add(rules.policy().categories().forCategory(eff.value().getCategory()));
         }
         List<String> l = new ArrayList<>(s);
         return l.size() > 2 ? l.subList(0, 2) : l;
     }
 
     /** Adds a tiebreak aspect until no other recipe uses the same catalyst and aspect set. */
-    private static List<String> unique(String catalyst, List<String> aspects, Set<String> taken) {
-        if (taken.add(catalyst + "|" + keySet(aspects))) return aspects;
-        for (String extra : TIEBREAK) {
-            if (aspects.contains(extra)) continue;
+    private List<String> unique(String catalyst, List<String> aspects, Set<String> taken) {
+        if (reserve(catalyst, aspects, taken)) return aspects;
+        for (String extra : rules.policy().tiebreak()) {
+            if (aspects.contains(extra) || extra.equals(rules.policy().costs().baseAspect())) continue;
             List<String> l = new ArrayList<>(aspects);
             l.add(extra);
-            if (taken.add(catalyst + "|" + keySet(l))) return l;
+            if (reserve(catalyst, l, taken)) return l;
         }
-        for (int i = 0; i < TIEBREAK.size(); i++) {
-            String first = TIEBREAK.get(i);
+        List<String> tiebreak = rules.policy().tiebreak().stream()
+                .filter(a -> !a.equals(rules.policy().costs().baseAspect())).toList();
+        for (int i = 0; i < tiebreak.size(); i++) {
+            String first = tiebreak.get(i);
             if (aspects.contains(first)) continue;
-            for (String second : TIEBREAK.subList(i + 1, TIEBREAK.size())) {
+            for (String second : tiebreak.subList(i + 1, tiebreak.size())) {
                 if (aspects.contains(second)) continue;
                 List<String> candidate = new ArrayList<>(aspects);
                 candidate.add(first);
                 candidate.add(second);
-                if (taken.add(catalyst + "|" + keySet(candidate))) return candidate;
+                if (reserve(catalyst, candidate, taken)) return candidate;
             }
         }
         LOG.warn("No distinct crucible combination remains for catalyst {} and aspects {}", catalyst, aspects);
         return List.of();
     }
 
-    private static Set<String> keySet(List<String> aspects) {
-        Set<String> s = new TreeSet<>();
-        for (String a : aspects) s.add("thaumaturge:" + a);
-        s.add("thaumaturge:alkimia");
+    private boolean reserve(String catalyst, List<String> aspects, Set<String> taken) {
+        Set<String> key = keySet(aspects);
+        return !taken.contains(ANY_POTION + "|" + key) && taken.add(catalyst + "|" + key);
+    }
+
+    private Set<String> keySet(List<String> aspects) {
+        Set<String> s = new TreeSet<>(aspects);
+        s.add(rules.policy().costs().baseAspect());
         return s;
     }
 
-    private static JsonObject recipe(String catalystPotion, List<String> aspects, int mainCount, String research, String item,
+    private JsonObject recipe(String catalystPotion, List<String> aspects, int mainCount, String research, String item,
                                      String resultPotion, String key) {
+        return recipe(POTION, catalystPotion, aspects, mainCount, research, item, contents(resultPotion), key);
+    }
+
+    private JsonObject recipe(String catalystItem, String catalystPotion, List<String> aspects, int mainCount, String research,
+                              String item, JsonObject resultComponents, String key) {
         JsonObject o = new JsonObject();
         o.addProperty("type", CRUCIBLE);
         JsonArray asp = new JsonArray();
         for (int i = 0; i < aspects.size(); i++) {
             JsonObject a = new JsonObject();
-            // The main aspect(s) take 5; a tiebreak aspect added after them takes 2.
-            a.addProperty("amount", i < mainCount ? MAIN : 2);
-            a.addProperty("aspect", "thaumaturge:" + aspects.get(i));
+            a.addProperty("amount", i < mainCount ? rules.policy().costs().primary() : rules.policy().costs().tiebreak());
+            a.addProperty("aspect", aspects.get(i));
             asp.add(a);
         }
         JsonObject alk = new JsonObject();
-        alk.addProperty("amount", 1);
-        alk.addProperty("aspect", "thaumaturge:alkimia");
+        alk.addProperty("amount", rules.policy().costs().base());
+        alk.addProperty("aspect", rules.policy().costs().baseAspect());
         asp.add(alk);
         o.add("aspects", asp);
         JsonObject cat = new JsonObject();
         cat.addProperty(key, "neoforge:components");
-        cat.addProperty("items", POTION);
+        cat.addProperty("items", catalystItem);
         cat.add("components", contents(catalystPotion));
         o.add("catalyst", cat);
         JsonObject r = new JsonObject();
@@ -333,7 +397,7 @@ public final class PotionRecipeGenerator {
         o.add("research", r);
         JsonObject res = new JsonObject();
         res.addProperty("id", item);
-        res.add("components", contents(resultPotion));
+        res.add("components", resultComponents);
         o.add("result", res);
         return o;
     }
@@ -346,6 +410,23 @@ public final class PotionRecipeGenerator {
         return c;
     }
 
+    /** Only a registered potion: no extra effects, color or name. */
+    private static boolean plain(PotionContents pc) {
+        return pc.potion().isPresent() && pc.equals(new PotionContents(pc.potion().get()));
+    }
+
+    /** The potion id for a plain bottle; else the potion id (or "custom") plus a short hash of the full contents. */
+    private static String contentsKey(PotionContents pc) {
+        if (plain(pc)) return pc.potion().get().getRegisteredName();
+        String json = PotionContents.CODEC.encodeStart(JsonOps.INSTANCE, pc).getOrThrow().toString();
+        String hash = String.format("%08x", json.hashCode());
+        return pc.potion().map(p -> p.getRegisteredName() + "_" + hash).orElse(NS + ":custom_" + hash);
+    }
+
+    private static String formOf(String item) {
+        return item.equals(SPLASH) ? "splash" : item.equals(LINGERING) ? "lingering" : "drink";
+    }
+
     private static String id(String potionId, String form) {
         String[] p = potionId.split(":", 2);
         return NS + ":generated/" + form + "/" + p[0] + "/" + p[1];
@@ -355,6 +436,23 @@ public final class PotionRecipeGenerator {
         if (blacklist.contains(potionId)) return true;
         int c = potionId.indexOf(':');
         return c > 0 && blacklist.contains(potionId.substring(0, c) + ":*");
+    }
+
+    public static boolean isCrucible(JsonElement recipe) {
+        return recipe != null && recipe.isJsonObject() && CRUCIBLE.equals(str(recipe.getAsJsonObject(), "type"));
+    }
+
+    /** True for an ingredient that lists the drinkable potion item without naming one potion. */
+    private static boolean takesAnyPotion(JsonElement ingredient) {
+        if (ingredient == null) return false;
+        if (ingredient.isJsonPrimitive()) return POTION.equals(norm(ingredient.getAsString()));
+        if (ingredient.isJsonArray()) {
+            for (JsonElement e : ingredient.getAsJsonArray()) if (takesAnyPotion(e)) return true;
+            return false;
+        }
+        if (!ingredient.isJsonObject()) return false;
+        JsonObject o = ingredient.getAsJsonObject();
+        return potionOf(obj(o, "components")) == null && (takesAnyPotion(o.get("item")) || takesAnyPotion(o.get("items")));
     }
 
     private static String potionOf(JsonObject components) {

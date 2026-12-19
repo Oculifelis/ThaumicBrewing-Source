@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "com.thaumaturgicbrewing.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["RecipeManagerMixin"],
+  "mixins": ["RecipeManagerMixin", "ReloadableServerResourcesMixin"],
   "injectors": { "defaultRequire": 1 }
 }

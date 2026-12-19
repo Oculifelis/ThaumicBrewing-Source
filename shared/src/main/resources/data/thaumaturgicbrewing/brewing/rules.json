@@ -1,0 +1,35 @@
+{
+  "by_category": {
+    "beneficial": "thaumaturge:victus",
+    "harmful": "thaumaturge:perditio",
+    "neutral": "thaumaturge:ordo"
+  },
+  "variants": {
+    "stronger": "thaumaturge:potentia",
+    "longer": "thaumaturge:lux",
+    "splash": "thaumaturge:aqua",
+    "lingering": "thaumaturge:spiritus"
+  },
+  "tiebreak": [
+    "thaumaturge:praecantatio",
+    "thaumaturge:cognitio",
+    "thaumaturge:permutatio",
+    "thaumaturge:auram",
+    "thaumaturge:vitreus",
+    "thaumaturge:herba",
+    "thaumaturge:terra",
+    "thaumaturge:ignis",
+    "thaumaturge:spiritus",
+    "thaumaturge:desiderium",
+    "thaumaturge:sensus",
+    "thaumaturge:bestia",
+    "thaumaturge:metallum",
+    "thaumaturge:fabrico"
+  ],
+  "costs": {
+    "primary": 5,
+    "tiebreak": 2,
+    "base_aspect": "thaumaturge:alkimia",
+    "base": 1
+  }
+}

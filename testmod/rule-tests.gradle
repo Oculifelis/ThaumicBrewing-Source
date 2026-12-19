@@ -1,0 +1,31 @@
+['defaults', 'override'].each { mode ->
+    def runName = 'brewingRule' + mode.capitalize()
+    def testDir = layout.buildDirectory.dir('brewing-rules/' + mode).get().asFile
+    neoForge.runs.create(runName) {
+        server()
+        gameDirectory = testDir
+        programArgument '--nogui'
+        systemProperty 'tbpotiontest.report', 'true'
+        systemProperty 'tbpotiontest.rules', mode
+        jvmArgument '-Djava.awt.headless=true'
+    }
+    tasks.named('run' + runName.capitalize()) {
+        doFirst {
+            testDir.mkdirs()
+            java.nio.file.Files.deleteIfExists(new File(testDir, 'brewing-rules.passed').toPath())
+            new File(testDir, 'eula.txt').text = 'eula=true\n'
+            new File(testDir, 'server.properties').text = 'server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nlevel-seed=0\ngenerate-structures=false\n'
+            if (mode == 'override') {
+                def packDir = new File(testDir, 'world/datapacks/brewing-rule-override')
+                project.copy { from new File(project.brewingTestRoot, 'rule_override'); into packDir }
+                def metadata = minecraft_version == '1.21.1' ? [pack_format: 48] : [min_format: [101, 1], max_format: [101, 1]]
+                metadata.description = 'Brewing rule checks'
+                new File(packDir, 'pack.mcmeta').text = groovy.json.JsonOutput.toJson([pack: metadata])
+            }
+        }
+        doLast {
+            def marker = new File(testDir, 'brewing-rules.passed')
+            if (!marker.isFile() || marker.text != mode) throw new GradleException('Brewing rule checks failed: ' + mode)
+        }
+    }
+}

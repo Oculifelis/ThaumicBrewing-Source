@@ -67,6 +67,8 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
     from "src/main/templates"
     into "build/generated/sources/modMetadata"
 }
+sourceSets.main.java.srcDir 'shared/src/main/java'
+sourceSets.main.resources.srcDir 'shared/src/main/resources'
 sourceSets.main.resources.srcDir generateModMetadata
 neoForge.ideSyncTask generateModMetadata
 
@@ -76,11 +78,18 @@ tasks.withType(JavaCompile).configureEach {
 
 // Dev-only brewing test potions (not in the shipped jar): ./gradlew runServer -Ppotiontest
 if (project.hasProperty('potiontest')) {
-    sourceSets { potiontest { java.srcDir 'testmod/java'; resources.srcDir 'testmod/resources'; compileClasspath += sourceSets.main.compileClasspath; runtimeClasspath += sourceSets.main.runtimeClasspath } }
+    ext.brewingTestRoot = file('testmod')
+    sourceSets { potiontest { java.srcDir 'testmod/java'; resources.srcDir 'testmod/resources'; resources.srcDir "testmod/resources-${minecraft_version}"; compileClasspath += sourceSets.main.compileClasspath; runtimeClasspath += sourceSets.main.runtimeClasspath } }
     neoForge {
         mods { tbpotiontest { sourceSet(sourceSets.potiontest) } }
         runs { server { systemProperty 'tbpotiontest.report', 'true' } }
     }
+    def passed = file('run/server/brewing-checks.passed')
+    tasks.named('runServer') {
+        doFirst { passed.delete() }
+        doLast { if (!passed.isFile()) throw new GradleException('Brewing checks did not pass. See the server log.') }
+    }
+    apply from: new File(project.brewingTestRoot, 'rule-tests.gradle')
 }
 
 // Release jar name, the same format for every mod and MC version: <modid>-<mc>-<version>.jar
