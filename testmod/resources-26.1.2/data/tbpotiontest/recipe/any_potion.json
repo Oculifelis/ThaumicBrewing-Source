@@ -1,0 +1,20 @@
+{
+  "type": "thaumaturge:crucible",
+  "aspects": [
+    {
+      "amount": 5,
+      "aspect": "thaumaturge:fabrico"
+    },
+    {
+      "amount": 1,
+      "aspect": "thaumaturge:alkimia"
+    }
+  ],
+  "catalyst": "minecraft:potion",
+  "research": {
+    "entry": "thaumaturgicbrewing:advanced_potions"
+  },
+  "result": {
+    "id": "minecraft:stick"
+  }
+}

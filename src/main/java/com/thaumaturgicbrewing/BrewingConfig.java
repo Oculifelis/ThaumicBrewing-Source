@@ -18,7 +18,8 @@ public final class BrewingConfig {
         GENERATE = b.comment("Make crucible recipes for every potion the brewing stand can brew, modded ones included.",
                         "Potions that already have a crucible recipe keep it. Applies on world load and /reload.")
                 .define("generateFromBrewing", true);
-        BLACKLIST = b.comment("Potions to skip, by id (\"somemod:some_potion\"), or every potion from a mod (\"somemod:*\").")
+        BLACKLIST = b.comment("Potions to leave out of the recipes made from brewing, by id (\"somemod:some_potion\"), or every potion from a mod (\"somemod:*\").",
+                        "The crucible recipes bundled in the data pack stay. Remove those with a data pack.")
                 .defineListAllowEmpty("blacklist", List.of(), () -> "", o -> o instanceof String);
         b.pop();
         SPEC = b.build();

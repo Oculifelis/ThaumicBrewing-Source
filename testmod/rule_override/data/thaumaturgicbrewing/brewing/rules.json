@@ -1,0 +1,24 @@
+{
+  "by_category": {
+    "beneficial": "thaumaturge:victus",
+    "harmful": "thaumaturge:perditio",
+    "neutral": "thaumaturge:terra"
+  },
+  "variants": {
+    "stronger": "thaumaturge:vitreus",
+    "longer": "thaumaturge:motus",
+    "splash": "thaumaturge:gelum",
+    "lingering": "thaumaturge:lux"
+  },
+  "tiebreak": [
+    "thaumaturge:fabrico",
+    "thaumaturge:metallum",
+    "thaumaturge:praecantatio"
+  ],
+  "costs": {
+    "primary": 7,
+    "tiebreak": 3,
+    "base_aspect": "thaumaturge:auram",
+    "base": 4
+  }
+}
