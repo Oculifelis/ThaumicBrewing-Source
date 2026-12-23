@@ -72,7 +72,7 @@ abstract class RecipeManagerMixin implements BrewingContext {
 
     @Inject(method = "apply(Lnet/minecraft/world/item/crafting/RecipeMap;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V", at = @At("HEAD"))
     private void thaumaturgicbrewing$readRules(RecipeMap recipes, ResourceManager manager, ProfilerFiller profiler, CallbackInfo ci) {
-        this.thaumaturgicbrewing$rules = BrewingRules.load(manager);
+        this.thaumaturgicbrewing$rules = BrewingRules.loadIfEnabled(manager);
     }
 
     @Inject(method = "finalizeRecipeLoading", at = @At("HEAD"))

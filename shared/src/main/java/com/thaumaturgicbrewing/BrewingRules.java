@@ -5,6 +5,8 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,10 +14,13 @@ import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.effect.MobEffectCategory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public record BrewingRules(Map<String, List<String>> effects, Policy policy) {
     private static final FileToIdConverter EFFECT_FILES = FileToIdConverter.json("thaumaturgicbrewing/effect_aspects");
     private static final Codec<String> ASPECT = ThaumaturgicBrewing.ASPECT_ID;
+    private static final Logger LOG = LoggerFactory.getLogger("Thaumaturgic Brewing");
 
     public record Categories(String beneficial, String harmful, String neutral) {
         private static final Codec<Categories> CODEC = RecordCodecBuilder.create(i -> i.group(
@@ -57,16 +62,44 @@ public record BrewingRules(Map<String, List<String>> effects, Policy policy) {
                 Costs.CODEC.fieldOf("costs").forGetter(Policy::costs)).apply(i, Policy::new));
     }
 
+    /** Reads the rules only when recipe generation is on in the config; null otherwise. */
+    public static BrewingRules loadIfEnabled(ResourceManager manager) {
+        return BrewingConfig.enabled() ? load(manager) : null;
+    }
+
+    /**
+     * Reads the effect aspect files and the rules file. A broken effect or rules file falls back to the same file in the
+     * next pack below it, down to the one in this mod. Returns null when no rules file can be read, so no recipes are
+     * made from brewing and the reload itself goes on.
+     */
     public static BrewingRules load(ResourceManager manager) {
         var effects = new HashMap<String, List<String>>();
         var aspects = ASPECT.listOf();
-        for (var entry : EFFECT_FILES.listMatchingResources(manager).entrySet()) {
+        for (var entry : EFFECT_FILES.listMatchingResourceStacks(manager).entrySet()) {
             var key = EFFECT_FILES.fileToId(entry.getKey());
-            effects.put(key.toString(), read(aspects, entry.getValue(), entry.getKey().toString()));
+            var files = new ArrayList<>(entry.getValue());
+            Collections.reverse(files);
+            for (var resource : files) {
+                try {
+                    effects.put(key.toString(), read(aspects, resource, entry.getKey().toString()));
+                    break;
+                } catch (IllegalStateException bad) {
+                    LOG.error("Thaumaturgic Brewing: skipped effect aspect file {} from {}", entry.getKey(), resource.sourcePackId(), bad);
+                }
+            }
         }
         var file = ThaumaturgicBrewing.RULES_FILE;
-        var resource = manager.getResource(file).orElseThrow(() -> new IllegalStateException("Missing " + file));
-        return new BrewingRules(Map.copyOf(effects), read(Policy.CODEC, resource, file.toString()));
+        var stack = new ArrayList<>(manager.getResourceStack(file));
+        Collections.reverse(stack);
+        for (var resource : stack) {
+            try {
+                return new BrewingRules(Map.copyOf(effects), read(Policy.CODEC, resource, file.toString()));
+            } catch (IllegalStateException bad) {
+                LOG.error("Thaumaturgic Brewing: skipped brewing rules from {}", resource.sourcePackId(), bad);
+            }
+        }
+        LOG.error("Thaumaturgic Brewing: no readable {}, no potion recipes are made from brewing", file);
+        return null;
     }
 
     private static <T> T read(Codec<T> codec, Resource resource, String path) {
