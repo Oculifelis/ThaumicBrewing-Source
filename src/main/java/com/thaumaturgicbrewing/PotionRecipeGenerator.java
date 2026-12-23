@@ -82,6 +82,7 @@ public final class PotionRecipeGenerator {
             LOG.info("Thaumaturgic Brewing: recipe generation from brewing is off in the config");
             return out;
         }
+        if (rules == null) return out;
         Set<String> blacklist = BrewingConfig.blacklist();
 
         if (registries == null) registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);

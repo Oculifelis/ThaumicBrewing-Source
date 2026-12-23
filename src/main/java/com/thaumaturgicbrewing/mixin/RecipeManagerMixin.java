@@ -41,7 +41,7 @@ abstract class RecipeManagerMixin extends ContextAwareReloadListener implements 
         for (JsonElement json : jsons.values()) {
             if (PotionRecipeGenerator.isCrucible(json) && thaumaturgicbrewing$loads(ops, json)) active.add(json);
         }
-        PotionRecipeGenerator.generate(active, "type", thaumaturgicbrewing$registries, thaumaturgicbrewing$features, BrewingRules.load(manager))
+        PotionRecipeGenerator.generate(active, "type", thaumaturgicbrewing$registries, thaumaturgicbrewing$features, BrewingRules.loadIfEnabled(manager))
                 .forEach((id, json) -> jsons.putIfAbsent(ResourceLocation.parse(id), json));
     }
 

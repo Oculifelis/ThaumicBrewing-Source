@@ -1,4 +1,4 @@
-['defaults', 'override'].each { mode ->
+['defaults', 'override', 'broken'].each { mode ->
     def runName = 'brewingRule' + mode.capitalize()
     def testDir = layout.buildDirectory.dir('brewing-rules/' + mode).get().asFile
     neoForge.runs.create(runName) {
@@ -15,9 +15,10 @@
             java.nio.file.Files.deleteIfExists(new File(testDir, 'brewing-rules.passed').toPath())
             new File(testDir, 'eula.txt').text = 'eula=true\n'
             new File(testDir, 'server.properties').text = 'server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nlevel-seed=0\ngenerate-structures=false\n'
-            if (mode == 'override') {
-                def packDir = new File(testDir, 'world/datapacks/brewing-rule-override')
-                project.copy { from new File(project.brewingTestRoot, 'rule_override'); into packDir }
+            if (mode != 'defaults') {
+                // 'broken' holds unreadable rule files: the checks then expect the shipped defaults.
+                def packDir = new File(testDir, 'world/datapacks/brewing-rule-' + mode)
+                project.copy { from new File(project.brewingTestRoot, 'rule_' + mode); into packDir }
                 def metadata = minecraft_version == '1.21.1' ? [pack_format: 48] : [min_format: [101, 1], max_format: [101, 1]]
                 metadata.description = 'Brewing rule checks'
                 new File(packDir, 'pack.mcmeta').text = groovy.json.JsonOutput.toJson([pack: metadata])
